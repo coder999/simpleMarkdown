@@ -1,7 +1,7 @@
 name: Console Agent
 slug: console_agent
 description: Pushes this host's CPU/RAM/disk and add-on state to a console endpoint you configure
-version: "0.3.0"
+version: "0.4.0"
 arch:
   - amd64
   - aarch64
@@ -9,6 +9,8 @@ startup: services
 boot: auto
 hassio_api: true
 hassio_role: manager
+services:
+  - mqtt:want
 options:
   ingest_url: "https://console.example.com/api/ingest"
   ingest_token: ""
@@ -16,6 +18,7 @@ options:
   interval_seconds: 30
   addon_stats: true
   pulse: true
+  mqtt: true
 schema:
   ingest_url: url
   ingest_token: password
@@ -23,3 +26,4 @@ schema:
   interval_seconds: int(10,600)
   addon_stats: bool
   pulse: bool?
+  mqtt: bool?

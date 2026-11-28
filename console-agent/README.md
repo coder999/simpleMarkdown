@@ -43,6 +43,8 @@ good as the last time someone ran `pytest`.
 | `host_id` | `homeassistant` | The identifier this host is known by on your console, sent as the document's `host` field. Consoles commonly bind each token to exactly one host id and reject a mismatch (typically `422`), and some restrict `host` to a fixed list of known hosts — so this usually has to match a name you registered, not one you invent here. |
 | `interval_seconds` | `30` | 10–600. A console that flags a host as offline after 90 s will show this one as permanently down at anything above ~80. |
 | `addon_stats` | `true` | Off skips the per-add-on `stats` calls; the add-on list still appears, without CPU/memory. |
+| `pulse` | `true` | A small live-graph sample every 2 s beside the snapshot (`<ingest_url>/pulse`). |
+| `mqtt` | `true` | With Home Assistant's MQTT broker present, publish to it instead of POSTing: `fleet/<host_id>/snapshot`, `/pulse` and `/status`, each message signed with `ingest_token` (HMAC-SHA256) for the relay that forwards it to your console. Uses the broker login the Supervisor provides. Falls back to POSTing if the broker is unreachable. Off: POST only. |
 
 ### About `SUPERVISOR_TOKEN`
 

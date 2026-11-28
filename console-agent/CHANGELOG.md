@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+- **Publishes to Home Assistant's MQTT broker.** With the new `mqtt` option (on
+  by default) and the Mosquitto broker present, the snapshot and the 2 s pulse
+  go to `fleet/<host_id>/snapshot` and `/pulse` (retained), with
+  `fleet/<host_id>/status` online/offline as the last will. The add-on uses the
+  broker login the Supervisor gives it (`services: mqtt:want`), so there is
+  nothing to configure. Each message is signed with the ingest token
+  (HMAC-SHA256), so the relay that forwards it to the console can refuse a
+  forgery. If the broker is unreachable it POSTs to `ingest_url` as before:
+  the snapshot at once, the pulse after 2 minutes. Turn `mqtt` off to POST
+  only.
+
 ## 0.3.0
 
 - **Live graphs every 2 s.** With the new `pulse` option (on by default), a

@@ -22,8 +22,20 @@ With the `pulse` option on (the default), a second thread posts a small
 live-graph sample (CPU, memory, swap, load, temperature) every 2 s to
 <ingest_url>/pulse over one kept-alive connection, beside the 30 s snapshot.
 Network is 0 there too, for the same reason as above.
+
+With the `mqtt` option on (the default) and Home Assistant's MQTT broker
+present, both are published to that broker instead (fleet/<host_id>/snapshot,
+/pulse, retained; /status online/offline as the last will), using the broker
+login the Supervisor hands this add-on (config.yaml `services: mqtt:want`).
+Each message is a signed envelope (fleet_envelope): the body plus an
+HMAC-SHA256 keyed with the ingest token, so whoever relays it to the console
+can refuse a forgery. The same format as serverconfig's console-agent.py; the
+relay is its fleet-forward.py. If the broker can't be reached the add-on POSTs
+as before: the snapshot at once, the pulse after MQTT_FALLBACK_S without it.
 """
 import glob
+import hashlib
+import hmac
 import json
 import os
 import sys
@@ -98,6 +110,59 @@ class Supervisor:
 
     def addon_stats(self, slug: str):
         return self._get(f"/addons/{slug}/stats")
+
+    def mqtt_service(self):
+        """The broker the Supervisor offers (host, port, username, password), or None without one."""
+        try:
+            return self._get("/services/mqtt")
+        except requests.RequestException:
+            return None
+
+
+MQTT_FALLBACK_S = 120      # the pulse POSTs directly once the broker has been gone this long
+
+
+def fleet_envelope(kind: str, body: bytes, token: str, host_id: str, ts_ms: int = None) -> bytes:
+    """A signed MQTT message: the body plus an HMAC-SHA256 over v1, host, kind,
+    ms time and body, keyed with the ingest token. Must match serverconfig's
+    console-agent.py fleet_envelope and fleet-forward.py verify()."""
+    ts = int(time.time() * 1000) if ts_ms is None else ts_ms
+    text = body.decode()
+    sig = hmac.new(token.encode(), f"v1\n{host_id}\n{kind}\n{ts}\n{text}".encode(), hashlib.sha256).hexdigest()
+    return json.dumps({"v": 1, "host": host_id, "kind": kind, "ts": ts, "body": text, "sig": sig},
+                      separators=(",", ":")).encode()
+
+
+class FleetMqtt:
+    """One broker connection shared by the snapshot and the pulse (paho's
+    publish is thread-safe). Reconnects by itself; publish() is False while
+    the broker is away, and `seen` is when a publish last went through."""
+
+    def __init__(self, conf: dict, host_id: str, token: str):
+        import paho.mqtt.client as mqtt
+        self.host_id, self.token, self.seen = host_id, token, time.monotonic()
+        self.c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"console-agent-{host_id}")
+        self.c.username_pw_set(conf.get("username"), conf.get("password"))
+        self.c.will_set(f"fleet/{host_id}/status", "offline", qos=1, retain=True)
+        self.c.on_connect = lambda c, *a, **k: c.publish(f"fleet/{host_id}/status", "online", qos=1, retain=True)
+        self.c.reconnect_delay_set(1, 30)
+        self.c.connect_async(conf["host"], int(conf.get("port") or 1883), keepalive=30)
+        self.c.loop_start()
+
+    def connected(self) -> bool:
+        return self.c.is_connected()
+
+    def publish(self, kind: str, body: bytes, qos: int) -> bool:
+        if not self.c.is_connected():
+            return False
+        info = self.c.publish(f"fleet/{self.host_id}/{kind}", fleet_envelope(kind, body, self.token, self.host_id),
+                              qos=qos, retain=True)
+        if qos:
+            info.wait_for_publish(timeout=10)
+        ok = info.is_published() if qos else info.rc == 0
+        if ok:
+            self.seen = time.monotonic()
+        return ok
 
 
 def _safe(fn, default):
@@ -202,9 +267,11 @@ def pulse_sample(state: dict, host_id: str = DEFAULT_HOST_ID) -> dict:
     }
 
 
-def pulse_loop(url: str, token: str, host_id: str) -> None:
-    """Post a pulse every 2 s over one kept-alive session. A failed post drops
-    that sample; failures log once and then once a minute; nothing raises."""
+def pulse_loop(url: str, token: str, host_id: str, fm: "FleetMqtt" = None) -> None:
+    """Send a pulse every 2 s: published over MQTT when `fm` is up, else
+    POSTed over one kept-alive session (and POSTed anyway once the broker has
+    been gone MQTT_FALLBACK_S). A failed send drops that sample; failures log
+    once and then once a minute; nothing raises."""
     session = requests.Session()
     session.headers.update({"Authorization": f"Bearer {token}", "Content-Type": "application/json",
                             "User-Agent": f"console-pulse ({host_id})"})
@@ -213,18 +280,24 @@ def pulse_loop(url: str, token: str, host_id: str) -> None:
     nxt = time.monotonic() + PULSE_EVERY
     while True:
         time.sleep(max(0.0, nxt - time.monotonic()))
+        body = json.dumps(pulse_sample(state, host_id), separators=(",", ":")).encode()
+        via_http = fm is None or (not fm.connected() and time.monotonic() - fm.seen > MQTT_FALLBACK_S)
         try:
-            r = session.post(url, data=json.dumps(pulse_sample(state, host_id), separators=(",", ":")), timeout=5)
-            if r.status_code != 204:
-                raise RuntimeError(f"HTTP {r.status_code}: {r.text[:300]}")
+            if not via_http:
+                if not fm.publish("pulse", body, 0):
+                    raise RuntimeError("MQTT broker unreachable")   # drop the sample until the fallback starts
+            else:
+                r = session.post(url, data=body, timeout=5)
+                if r.status_code != 204:
+                    raise RuntimeError(f"HTTP {r.status_code}: {r.text[:300]}")
             if failing:
                 print(f"console-pulse: recovered after {failing} failed posts", flush=True)
             failing, backoff = 0, PULSE_EVERY
         except Exception as e:                # noqa: BLE001 -- degrade, never crash
             failing += 1
             if failing == 1 or failing % max(1, int(60 / PULSE_EVERY)) == 0:
-                print(f"console-pulse: post failed ({failing} in a row): {e}", flush=True)
-            backoff = min(30.0, backoff * 2)
+                print(f"console-pulse: {'post' if via_http else 'publish'} failed ({failing} in a row): {e}", flush=True)
+            backoff = PULSE_EVERY if not via_http else min(30.0, backoff * 2)   # keep sampling while the broker is away
         nxt += PULSE_EVERY if not failing else backoff
         if time.monotonic() - nxt > 10 * PULSE_EVERY:   # suspended: resync, don't burst
             nxt = time.monotonic()
@@ -261,9 +334,17 @@ def main() -> int:
               "set it to your own console in the add-on configuration. Idling.", flush=True)
     sup = Supervisor(token)
     interval = int(opts.get("interval_seconds", 30))
+    fm = None
+    if ingest_token and opts.get("mqtt", True):
+        conf = sup.mqtt_service()
+        if conf and conf.get("host"):
+            fm = FleetMqtt(conf, host_id, ingest_token)
+            print(f"console-agent: publishing to the MQTT broker at {conf['host']} as fleet/{host_id}", flush=True)
+        else:
+            print("console-agent: mqtt is on but the Supervisor offers no MQTT broker; POSTing.", flush=True)
     if ingest_token and ingest_url != DEFAULT_INGEST_URL and opts.get("pulse", True):
         pulse_url = ingest_url.rstrip("/") + "/pulse"
-        threading.Thread(target=pulse_loop, args=(pulse_url, ingest_token, host_id), name="pulse", daemon=True).start()
+        threading.Thread(target=pulse_loop, args=(pulse_url, ingest_token, host_id, fm), name="pulse", daemon=True).start()
         print(f"console-agent: pulse every {PULSE_EVERY:g}s to {pulse_url}", flush=True)
     while True:
         started = time.time()
@@ -275,7 +356,10 @@ def main() -> int:
                 body = json.dumps(build_snapshot(sup, bool(opts.get("addon_stats", True)),
                                                  host_id=host_id),
                                   separators=(",", ":")).encode()
-                push(ingest_url, ingest_token, body, host_id)
+                if fm is not None and fm.publish("snapshot", body, 1):
+                    print(f"console-agent: published over MQTT ({len(body)} bytes)", flush=True)
+                else:
+                    push(ingest_url, ingest_token, body, host_id)
             except Exception as e:            # noqa: BLE001 -- degrade, never crash
                 print(f"console-agent: snapshot failed: {e!r}", flush=True)
         time.sleep(max(1.0, interval - (time.time() - started)))
