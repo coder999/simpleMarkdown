@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- Logs once whether it is reporting HA's automatic backup, and if not, the
+  HTTP status and entity states it got, so a missing backup job can be traced.
+
 ## 0.5.0
 
 - **Reports Home Assistant's own automatic backup.** The snapshot gains a

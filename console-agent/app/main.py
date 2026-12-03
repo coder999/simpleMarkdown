@@ -117,6 +117,7 @@ class Supervisor:
     def ha_state(self, entity_id: str):
         """One entity from Home Assistant's own API (config.yaml homeassistant_api), or None if it has none."""
         r = requests.get(f"{SUPERVISOR}/core/api/states/{entity_id}", headers=self.h, timeout=10)
+        self.ha_status = r.status_code
         if r.status_code == 404:
             return None
         r.raise_for_status()
@@ -184,6 +185,17 @@ def _safe(fn, default):
         return default
 
 
+_last_note = None
+
+
+def _note(msg: str) -> None:
+    """Log a line only when it changes, so a steady state does not flood the log every snapshot."""
+    global _last_note
+    if msg != _last_note:
+        _last_note = msg
+        print(f"console-agent: {msg}", flush=True)
+
+
 def _when(iso):
     """An HA timestamp state as a datetime, or None for unknown/unavailable."""
     from datetime import datetime
@@ -204,7 +216,10 @@ def ha_backup(sup):
     tried, done = _when(val("sensor.backup_last_attempted_automatic_backup")), _when(val("sensor.backup_last_successful_automatic_backup"))
     last = tried or done
     if last is None:
+        _note(f"no HA backup entities to report (last HTTP status {getattr(sup, 'ha_status', None)}, "
+              f"states {[val(k) for k in st]})")
         return None
+    _note("reporting HA's automatic backup")
     nxt = _when(val("sensor.backup_next_scheduled_automatic_backup"))
     ev = (st["event.backup_automatic_backup"] or {}).get("attributes") or {}
     # HA's own verdict on its last automatic run; a run that never happens shows as overdue instead.

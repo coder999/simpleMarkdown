@@ -1,7 +1,7 @@
 name: Console Agent
 slug: console_agent
 description: Pushes this host's CPU/RAM/disk and add-on state to a console endpoint you configure
-version: "0.5.0"
+version: "0.5.1"
 arch:
   - amd64
   - aarch64
