@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0
+
+- **Reports Home Assistant's own automatic backup.** The snapshot gains a
+  `backups` block with one job, read from the Backup integration's entities:
+  last attempt and last success, size, next scheduled run, and HA's failure
+  reason when a run fails. It counts as overdue 6 hours after the next
+  scheduled run is missed. Needs the new `homeassistant_api` permission, which
+  HA asks you to accept on update. That permission is not read-only; the
+  add-on only reads those five entities. The console must accept backup
+  `kind: "ha"` before this version sends it.
+
 ## 0.4.0
 
 - **Publishes to Home Assistant's MQTT broker.** With the new `mqtt` option (on

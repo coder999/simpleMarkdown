@@ -52,6 +52,11 @@ good as the last time someone ran `pytest`.
 `hassio_api: true`. You never set it. If it is missing the add-on exits 2, so
 the Supervisor shows it as failed rather than looping silently.
 `hassio_role: manager` is required only to read *other* add-ons' stats.
+`homeassistant_api: true` lets it read Home Assistant's automatic-backup
+entities (the Backup integration's `sensor.backup_*` and
+`event.backup_automatic_backup`), sent as the snapshot's `backups` block.
+This permission is not read-only: it would allow any call to HA's API. The
+add-on only ever makes GET requests, for those five entities.
 
 ## Reading its log
 

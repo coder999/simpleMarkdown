@@ -317,3 +317,27 @@ def test_pulse_cpu_is_its_own_delta_not_the_shared_cpu_percent(monkeypatch):
 def test_snapshot_carries_swap_total():
     snap = main.build_snapshot(FakeSupervisor(), sample_seconds=0.05)
     assert snap["metrics"]["swap_total_mb"] >= 0
+
+
+def test_ha_backup_becomes_one_job_that_validates():
+    doc = main.build_snapshot(FakeSupervisor(), addon_stats=False, sample_seconds=0.05, host_id=CONTRACT_HOST_ID)
+    [b] = doc["backups"]
+    assert b["kind"] == "ha" and b["ok"] is True
+    assert b["last_run_at"] == "2026-12-02T11:46:40Z" and b["last_success_at"] == "2026-12-02T12:23:35Z"
+    assert b["detail"]["Size"] == "7.2 GB" and "Next scheduled" in b["detail"]
+    # Next run is ~24h20m after the last attempt; overdue 6 h past that.
+    assert b["stale_after_s"] == 87633 + 21600
+    if SCHEMA is not None:
+        validate(doc)
+
+
+def test_ha_backup_failure_carries_the_reason():
+    states = {**FakeSupervisor().ha_states, "event.backup_automatic_backup": {
+        "state": "2026-12-02T12:00:00+00:00", "attributes": {"event_type": "failed", "failed_reason": "upload_failed"}}}
+    b = main.build_snapshot(FakeSupervisor(ha_states=states), addon_stats=False, sample_seconds=0.05)["backups"][0]
+    assert b["ok"] is False and b["detail"]["Failure"] == "upload_failed"
+
+
+def test_no_backup_entities_means_no_backups_block():
+    doc = main.build_snapshot(FakeSupervisor(ha_states={}), addon_stats=False, sample_seconds=0.05)
+    assert "backups" not in doc

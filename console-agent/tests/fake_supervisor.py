@@ -42,11 +42,23 @@ ADDON_STATS = {
 }
 
 
+# HA's Backup integration entities, as the live box answered 2026-12-02.
+HA_STATES = {
+    "sensor.backup_last_attempted_automatic_backup": {"state": "2026-12-02T11:46:40+00:00"},
+    "sensor.backup_last_successful_automatic_backup": {"state": "2026-12-02T12:23:35+00:00"},
+    "sensor.backup_next_scheduled_automatic_backup": {"state": "2026-12-03T12:07:13+00:00"},
+    "sensor.backup_last_successful_automatic_backup_size": {"state": "7413.134765625"},
+    "event.backup_automatic_backup": {"state": "2026-12-02T12:23:37.099+00:00",
+                                      "attributes": {"event_type": "completed", "failed_reason": None}},
+}
+
+
 class FakeSupervisor:
     """Duck-types app.main.Supervisor. Records which slugs were asked for stats."""
 
-    def __init__(self, fail: bool = False):
+    def __init__(self, fail: bool = False, ha_states: dict = None):
         self.fail = fail
+        self.ha_states = HA_STATES if ha_states is None else ha_states
         self.stats_calls: list[str] = []
 
     def _check(self):
@@ -69,3 +81,7 @@ class FakeSupervisor:
         self._check()
         self.stats_calls.append(slug)
         return dict(ADDON_STATS)
+
+    def ha_state(self, entity_id: str):
+        self._check()
+        return self.ha_states.get(entity_id)

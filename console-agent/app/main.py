@@ -8,6 +8,8 @@ particular console deployment.
 Host CPU/RAM come from /proc via psutil -- inside a container those files
 describe the HOST, so no API is needed for the two numbers that matter most.
 Disk, uptime, versions and the add-on list come from the Supervisor API.
+HA's own automatic backup comes from the Backup integration's entities, read
+through the Supervisor's proxy to HA's API (config.yaml homeassistant_api).
 
 Network throughput is NOT reported. /proc/net/dev is per network namespace,
 and this add-on deliberately has no host_network, so a psutil counter here
@@ -41,6 +43,7 @@ import os
 import sys
 import threading
 import time
+from datetime import timezone
 
 import psutil
 import requests
@@ -111,6 +114,14 @@ class Supervisor:
     def addon_stats(self, slug: str):
         return self._get(f"/addons/{slug}/stats")
 
+    def ha_state(self, entity_id: str):
+        """One entity from Home Assistant's own API (config.yaml homeassistant_api), or None if it has none."""
+        r = requests.get(f"{SUPERVISOR}/core/api/states/{entity_id}", headers=self.h, timeout=10)
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.json()
+
     def mqtt_service(self):
         """The broker the Supervisor offers (host, port, username, password), or None without one."""
         try:
@@ -173,6 +184,48 @@ def _safe(fn, default):
         return default
 
 
+def _when(iso):
+    """An HA timestamp state as a datetime, or None for unknown/unavailable."""
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return None
+
+
+def ha_backup(sup):
+    """HA's own automatic backup (Settings > System > Backups) as one console backup
+    job, from the Backup integration's entities; None when HA has no such entities."""
+    st = {k: sup.ha_state(k) for k in (
+        "sensor.backup_last_attempted_automatic_backup", "sensor.backup_last_successful_automatic_backup",
+        "sensor.backup_next_scheduled_automatic_backup", "sensor.backup_last_successful_automatic_backup_size",
+        "event.backup_automatic_backup")}
+    val = lambda k: (st[k] or {}).get("state")
+    tried, done = _when(val("sensor.backup_last_attempted_automatic_backup")), _when(val("sensor.backup_last_successful_automatic_backup"))
+    last = tried or done
+    if last is None:
+        return None
+    nxt = _when(val("sensor.backup_next_scheduled_automatic_backup"))
+    ev = (st["event.backup_automatic_backup"] or {}).get("attributes") or {}
+    # HA's own verdict on its last automatic run; a run that never happens shows as overdue instead.
+    ok = ev.get("event_type") != "failed"
+    z = lambda d: d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fmt = lambda d: d.astimezone().strftime("%b %-d, %-I:%M %p")
+    detail = {}
+    try:
+        detail["Size"] = f"{float(val('sensor.backup_last_successful_automatic_backup_size')) / 1024:.1f} GB"
+    except (TypeError, ValueError):
+        pass
+    if nxt:
+        detail["Next scheduled"] = fmt(nxt)
+    if ev.get("failed_reason"):
+        detail["Failure"] = str(ev["failed_reason"])[:200]
+    # Overdue once the next scheduled run is 6 h late; 36 h when HA has no schedule.
+    stale = int((nxt - last).total_seconds()) + 21600 if nxt and nxt > last else 129600
+    return {"name": "HA automatic backup", "kind": "ha", "ok": ok, "last_run_at": z(last),
+            "last_success_at": z(done) if done else None, "stale_after_s": max(60, stale), "detail": detail}
+
+
 def build_snapshot(sup, addon_stats: bool = True, sample_seconds: float = 1.0,
                    host_id: str = DEFAULT_HOST_ID) -> dict:
     cpu = psutil.cpu_percent(interval=sample_seconds)
@@ -221,7 +274,7 @@ def build_snapshot(sup, addon_stats: bool = True, sample_seconds: float = 1.0,
         },
         "containers": sorted(containers, key=lambda c: c["name"].lower()),
         "timers": [], "failed_units": [], "heartbeats": [], "logs": {},
-    }
+    } | ({"backups": [b]} if (b := _safe(lambda: ha_backup(sup), None)) else {})
 
 
 def push(url: str, token: str, body: bytes, host_id: str = DEFAULT_HOST_ID) -> None:

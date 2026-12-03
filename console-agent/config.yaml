@@ -1,7 +1,7 @@
 name: Console Agent
 slug: console_agent
 description: Pushes this host's CPU/RAM/disk and add-on state to a console endpoint you configure
-version: "0.4.0"
+version: "0.5.0"
 arch:
   - amd64
   - aarch64
@@ -9,6 +9,7 @@ startup: services
 boot: auto
 hassio_api: true
 hassio_role: manager
+homeassistant_api: true
 services:
   - mqtt:want
 options:
